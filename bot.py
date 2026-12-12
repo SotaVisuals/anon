@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import os
+import re
 from collections import deque
 from typing import Optional
 
@@ -15,7 +17,24 @@ from aiogram.types import (
 )
 
 # ============ НАСТРОЙКИ ============
-BOT_TOKEN = "ВСТАВЬ_СЮДА_ТОКЕН_ОТ_BOTFATHER"
+# Берем токен из переменной окружения API_TOKEN
+BOT_TOKEN = os.getenv("API_TOKEN", "").strip()
+
+# Проверка, что токен вообще есть и он валидный
+if not BOT_TOKEN:
+    raise SystemExit(
+        "❌ ОШИБКА: Переменная окружения API_TOKEN не задана или пуста.\n"
+        "Добавь её в настройках хостинга."
+    )
+
+_TOKEN_RE = re.compile(r"^\d{6,}:[A-Za-z0-9_-]{35}$")
+if not _TOKEN_RE.match(BOT_TOKEN):
+    raise SystemExit(
+        f"❌ ОШИБКА: Неверный формат токена в API_TOKEN.\n"
+        f"Текущее значение: {BOT_TOKEN[:10]}... (длина {len(BOT_TOKEN)})\n"
+        "Ожидается что-то вроде: 1234567890:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+    )
+
 # ===================================
 
 logging.basicConfig(
