@@ -17,31 +17,20 @@ from aiogram.types import (
 )
 
 # ============ НАСТРОЙКИ ============
-# Берем токен из переменной окружения API_TOKEN
 BOT_TOKEN = os.getenv("API_TOKEN", "").strip()
 
-# Берем ID админа из переменной окружения ADMIN_ID
+# Читаем ADMIN_ID. Если его нет, будет 0.
 try:
     ADMIN_ID = int(os.getenv("ADMIN_ID", "0").strip())
 except ValueError:
     ADMIN_ID = 0
 
-# Проверка, что токен вообще есть и он валидный
 if not BOT_TOKEN:
-    raise SystemExit(
-        "❌ ОШИБКА: Переменная окружения API_TOKEN не задана или пуста.\n"
-        "Добавь её в настройках хостинга."
-    )
+    raise SystemExit("❌ ОШИБКА: Переменная окружения API_TOKEN не задана.")
 
 _TOKEN_RE = re.compile(r"^\d{6,}:[A-Za-z0-9_-]{35}$")
 if not _TOKEN_RE.match(BOT_TOKEN):
-    raise SystemExit(
-        f"❌ ОШИБКА: Неверный формат токена в API_TOKEN.\n"
-        f"Текущее значение: {BOT_TOKEN[:10]}... (длина {len(BOT_TOKEN)})\n"
-        "Ожидается что-то вроде: 1234567890:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
-    )
-
-# ===================================
+    raise SystemExit("❌ ОШИБКА: Неверный формат токена в API_TOKEN.")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -49,11 +38,9 @@ logging.basicConfig(
 )
 log = logging.getLogger("anon_chat")
 
-# ============ IN-MEMORY STORAGE ============
-waiting_users: deque[int] = deque()   # очередь ожидающих собеседника
-pairs: dict[int, int] = {}            # user_id -> partner_id
+waiting_users: deque[int] = deque()
+pairs: dict[int, int] = {}
 
-# ============ BOT / DISPATCHER ============
 bot = Bot(
     token=BOT_TOKEN,
     default=DefaultBotProperties(parse_mode=ParseMode.HTML),
@@ -62,62 +49,43 @@ dp = Dispatcher()
 router = Router()
 dp.include_router(router)
 
-# ============ КЛАВИАТУРА ============
 def get_main_kb(user_id: int) -> ReplyKeyboardMarkup:
     kb = [
         [KeyboardButton(text="🔍 Найти собеседника")],
         [KeyboardButton(text="❌ Остановить чат")],
     ]
-    
-    # Если это админ — добавляем ему секретную кнопку
+    # Кнопка админа появляется только у того, чей ID совпадает с ADMIN_ID
     if ADMIN_ID != 0 and user_id == ADMIN_ID:
         kb.append([KeyboardButton(text="🕵️ Инфо о собеседнике")])
-        
-    return ReplyKeyboardMarkup(
-        keyboard=kb,
-        resize_keyboard=True,
-    )
-
-# ============ ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ============
+    return ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True)
 
 def add_to_queue(user_id: int) -> None:
     if user_id not in waiting_users and user_id not in pairs:
         waiting_users.append(user_id)
 
-
 def remove_from_all(user_id: int) -> Optional[int]:
-    """Убирает пользователя из очереди и пар.
-    Возвращает id его собеседника (если был)."""
     if user_id in waiting_users:
         waiting_users.remove(user_id)
-
     partner = pairs.pop(user_id, None)
     if partner is not None:
         pairs.pop(partner, None)
     return partner
 
-
 async def try_pair(user_id: int) -> Optional[int]:
-    """Пытается найти собеседника. Возвращает id партнёра или None."""
     if user_id in waiting_users:
         waiting_users.remove(user_id)
-
     while waiting_users:
         candidate = waiting_users.popleft()
         if candidate == user_id:
             continue
         if candidate in pairs:
-            continue  # уже занят
-
+            continue
         pairs[user_id] = candidate
         pairs[candidate] = user_id
         return candidate
-
     return None
 
-
 async def safe_send(chat_id: int, text: str, with_kb: bool = True) -> bool:
-    """Отправка с защитой от блокировки бота. Возвращает успех."""
     try:
         await bot.send_message(
             chat_id,
@@ -129,87 +97,59 @@ async def safe_send(chat_id: int, text: str, with_kb: bool = True) -> bool:
         log.warning("send to %s failed: %s", chat_id, e.message)
         return False
 
-# ============ HANDLERS ============
+# ============ ОСНОВНЫЕ КОМАНДЫ ============
 
 @router.message(CommandStart())
 async def cmd_start(message: Message) -> None:
     user_id = message.from_user.id
-
     partner = remove_from_all(user_id)
     if partner is not None:
         await safe_send(
             partner,
             "⚠️ Собеседник вышел из чата. Нажми 🔍 чтобы найти нового.",
         )
-
     await message.answer(
         "👋 Привет! Это <b>анонимный чат</b>.\n\n"
         "• 🔍 <b>Найти собеседника</b> — начать поиск\n"
         "• ❌ <b>Остановить чат</b> — завершить текущий диалог\n\n"
-        "Всё, что ты отправляешь (текст, фото, стикеры, видео, голосовые и т.д.), "
-        "автоматически пересылается собеседнику <b>без твоего имени</b>.",
+        "Всё, что ты отправляешь, автоматически пересылается собеседнику.",
         reply_markup=get_main_kb(user_id),
     )
-
-
-@router.message(Command("help"))
-async def cmd_help(message: Message) -> None:
-    await message.answer(
-        "ℹ️ <b>Команды:</b>\n"
-        "/start — главное меню\n"
-        "/search — найти собеседника\n"
-        "/stop — остановить чат\n"
-        "/help — эта справка\n\n"
-        "Можно также пользоваться кнопками снизу 👇",
-        reply_markup=get_main_kb(message.from_user.id),
-    )
-
 
 @router.message(Command("search"))
 @router.message(F.text == "🔍 Найти собеседника")
 async def cmd_search(message: Message) -> None:
     user_id = message.from_user.id
-
     if user_id in pairs:
         await message.answer(
             "❗ Ты уже в чате. Напиши /stop чтобы выйти.",
             reply_markup=get_main_kb(user_id),
         )
         return
-
     if user_id in waiting_users:
         await message.answer("🔎 Ты уже в поиске. Подожди немного...")
         return
 
     partner = await try_pair(user_id)
-
     if partner is None:
         add_to_queue(user_id)
-        await message.answer(
-            "🔎 Ищу собеседника...\n"
-            "Как только кто-то найдётся — я пришлю уведомление."
-        )
+        await message.answer("🔎 Ищу собеседника...\nКак только кто-то найдётся — я пришлю уведомление.")
         return
 
     ok = await safe_send(
         partner,
-        "✅ <b>Собеседник найден!</b>\n"
-        "Можешь начинать общение. Для завершения — /stop.",
+        "✅ <b>Собеседник найден!</b>\nМожешь начинать общение. Для завершения — /stop.",
     )
     if not ok:
         remove_from_all(user_id)
         add_to_queue(user_id)
-        await message.answer(
-            "⚠️ Собеседник оказался недоступен. Продолжаю поиск, попробуй ещё раз чуть позже."
-        )
+        await message.answer("⚠️ Собеседник оказался недоступен. Продолжаю поиск, попробуй ещё раз чуть позже.")
         return
 
     await message.answer(
-        "✅ <b>Собеседник найден!</b>\n"
-        "Можешь начинать общение. Для завершения — /stop.",
+        "✅ <b>Собеседник найден!</b>\nМожешь начинать общение. Для завершения — /stop.",
         reply_markup=get_main_kb(user_id),
     )
-
 
 @router.message(Command("stop"))
 @router.message(F.text == "❌ Остановить чат")
@@ -221,7 +161,6 @@ async def cmd_stop(message: Message) -> None:
     if partner is None and not was_waiting:
         await message.answer("Ты сейчас не в чате.", reply_markup=get_main_kb(user_id))
         return
-
     if was_waiting and partner is None:
         await message.answer("🛑 Поиск отменён.", reply_markup=get_main_kb(user_id))
         return
@@ -238,19 +177,23 @@ async def cmd_stop(message: Message) -> None:
 @router.message(Command("who"))
 @router.message(F.text == "🕵️ Инфо о собеседнике")
 async def cmd_who(message: Message) -> None:
-    """Показывает инфу о собеседнике текущего пользователя (для админа)."""
+    # Если админ не настроен на сервере
+    if ADMIN_ID == 0:
+        await message.answer("⚠️ Ошибка: переменная ADMIN_ID не задана на хостинге.")
+        return
+    # Если пишет не админ
     if message.from_user.id != ADMIN_ID:
-        return # Игнорируем, если пишет не админ
-        
+        await message.answer("⛔ У вас нет прав для этой команды.")
+        return
+
     partner_id = pairs.get(message.from_user.id)
-    
     if not partner_id:
         await message.answer("Вы сейчас не в чате.", reply_markup=get_main_kb(message.from_user.id))
         return
         
     try:
         partner_chat = await bot.get_chat(partner_id)
-        username = f"@{partner_chat.username}" if partner_chat.username else "нет"
+        username = f"@{partner_chat.username}" if partner_chat.username else "скрыт"
         await message.answer(
             f"🕵️ <b>Информация о собеседнике:</b>\n"
             f"🆔 ID: <code>{partner_id}</code>\n"
@@ -261,16 +204,14 @@ async def cmd_who(message: Message) -> None:
     except Exception as e:
         await message.answer(f"Ошибка получения данных: {e}")
 
-
 @router.message(Command("info"))
 async def cmd_info(message: Message) -> None:
-    """Позволяет админу узнать, с кем общается конкретный пользователь: /info 12345678"""
     if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ У вас нет прав для этой команды.")
         return
         
     args = message.text.split()
     target_id = message.from_user.id
-    
     if len(args) > 1:
         try:
             target_id = int(args[1])
@@ -279,7 +220,6 @@ async def cmd_info(message: Message) -> None:
             return
             
     partner_id = pairs.get(target_id)
-    
     if not partner_id:
         if target_id in waiting_users:
             await message.answer(f"Пользователь <code>{target_id}</code> сейчас в поиске.")
@@ -290,10 +230,8 @@ async def cmd_info(message: Message) -> None:
     try:
         user_chat = await bot.get_chat(target_id)
         partner_chat = await bot.get_chat(partner_id)
-        
-        u_name = f"@{user_chat.username}" if user_chat.username else "нет"
-        p_name = f"@{partner_chat.username}" if partner_chat.username else "нет"
-        
+        u_name = f"@{user_chat.username}" if user_chat.username else "скрыт"
+        p_name = f"@{partner_chat.username}" if partner_chat.username else "скрыт"
         await message.answer(
             f"👤 Пользователь <code>{target_id}</code> ({u_name}) общается с:\n"
             f"👥 <code>{partner_id}</code> ({p_name})"
@@ -301,11 +239,10 @@ async def cmd_info(message: Message) -> None:
     except Exception as e:
         await message.answer(f"Ошибка при получении данных: {e}")
 
-
 @router.message(Command("pairs"))
 async def cmd_pairs(message: Message) -> None:
-    """Выводит список всех активных пар (для админа)."""
     if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ У вас нет прав для этой команды.")
         return
         
     if not pairs:
@@ -315,26 +252,24 @@ async def cmd_pairs(message: Message) -> None:
     text = "👥 <b>Активные пары:</b>\n\n"
     seen = set()
     for u1, u2 in pairs.items():
-        if u1 in seen:
-            continue
+        if u1 in seen: continue
         seen.add(u1)
         seen.add(u2)
         text += f"<code>{u1}</code> ↔️ <code>{u2}</code>\n"
-        
     await message.answer(text)
 
+# ============ ПЕРЕСЫЛКА СООБЩЕНИЙ ============
 
-# ============ ОБЫЧНЫЕ СООБЩЕНИЯ ============
-# ВАЖНО: этот хендлер должен идти ПОСЛЕДНИМ — он ловит всё остальное
-@router.message()
+# ВАЖНО: ~Command() означает, что этот хендлер НЕ будет ловить команды (текст с "/")
+# Теперь команды физически не могут переслаться собеседнику.
+@router.message(~Command())
 async def relay_message(message: Message) -> None:
     user_id = message.from_user.id
     partner = pairs.get(user_id)
 
     if partner is None:
         await message.answer(
-            "Ты сейчас не в чате.\n"
-            "Нажми 🔍 <b>Найти собеседника</b> чтобы начать.",
+            "Ты сейчас не в чате.\nНажми 🔍 <b>Найти собеседника</b> чтобы начать.",
             reply_markup=get_main_kb(user_id),
         )
         return
@@ -349,8 +284,7 @@ async def relay_message(message: Message) -> None:
         log.warning("copy_message failed %s -> %s: %s", user_id, partner, e.message)
         remove_from_all(user_id)
         await message.answer(
-            "⚠️ Не удалось доставить сообщение — собеседник, вероятно, "
-            "заблокировал бота. Чат завершён.",
+            "⚠️ Не удалось доставить сообщение — собеседник, вероятно, заблокировал бота.",
             reply_markup=get_main_kb(user_id),
         )
         await safe_send(
@@ -362,9 +296,10 @@ async def relay_message(message: Message) -> None:
 
 async def main() -> None:
     log.info("Запуск бота...")
+    if ADMIN_ID == 0:
+        log.warning("ВНИМАНИЕ: ADMIN_ID не задан! Админ-команды не будут работать.")
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
-
 
 if __name__ == "__main__":
     try:
