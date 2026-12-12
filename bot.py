@@ -177,11 +177,9 @@ async def cmd_stop(message: Message) -> None:
 @router.message(Command("who"))
 @router.message(F.text == "🕵️ Инфо о собеседнике")
 async def cmd_who(message: Message) -> None:
-    # Если админ не настроен на сервере
     if ADMIN_ID == 0:
         await message.answer("⚠️ Ошибка: переменная ADMIN_ID не задана на хостинге.")
         return
-    # Если пишет не админ
     if message.from_user.id != ADMIN_ID:
         await message.answer("⛔ У вас нет прав для этой команды.")
         return
@@ -260,10 +258,14 @@ async def cmd_pairs(message: Message) -> None:
 
 # ============ ПЕРЕСЫЛКА СООБЩЕНИЙ ============
 
-# ВАЖНО: ~Command() означает, что этот хендлер НЕ будет ловить команды (текст с "/")
-# Теперь команды физически не могут переслаться собеседнику.
-@router.message(~Command())
+@router.message()
 async def relay_message(message: Message) -> None:
+    # ЗАЩИТА: Если сообщение начинается с "/" — значит это команда.
+    # Мы её не пересылаем собеседнику, а просто отсеиваем.
+    if message.text and message.text.startswith("/"):
+        await message.answer("❓ Неизвестная команда. Используй кнопки снизу или напиши /help.")
+        return
+
     user_id = message.from_user.id
     partner = pairs.get(user_id)
 
