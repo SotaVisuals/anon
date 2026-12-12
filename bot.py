@@ -20,6 +20,12 @@ from aiogram.types import (
 # Берем токен из переменной окружения API_TOKEN
 BOT_TOKEN = os.getenv("API_TOKEN", "").strip()
 
+# Берем ID админа из переменной окружения ADMIN_ID
+try:
+    ADMIN_ID = int(os.getenv("ADMIN_ID", "0").strip())
+except ValueError:
+    ADMIN_ID = 0
+
 # Проверка, что токен вообще есть и он валидный
 if not BOT_TOKEN:
     raise SystemExit(
@@ -57,13 +63,20 @@ router = Router()
 dp.include_router(router)
 
 # ============ КЛАВИАТУРА ============
-main_kb = ReplyKeyboardMarkup(
-    keyboard=[
+def get_main_kb(user_id: int) -> ReplyKeyboardMarkup:
+    kb = [
         [KeyboardButton(text="🔍 Найти собеседника")],
         [KeyboardButton(text="❌ Остановить чат")],
-    ],
-    resize_keyboard=True,
-)
+    ]
+    
+    # Если это админ — добавляем ему секретную кнопку
+    if ADMIN_ID != 0 and user_id == ADMIN_ID:
+        kb.append([KeyboardButton(text="🕵️ Инфо о собеседнике")])
+        
+    return ReplyKeyboardMarkup(
+        keyboard=kb,
+        resize_keyboard=True,
+    )
 
 # ============ ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ============
 
@@ -86,7 +99,6 @@ def remove_from_all(user_id: int) -> Optional[int]:
 
 async def try_pair(user_id: int) -> Optional[int]:
     """Пытается найти собеседника. Возвращает id партнёра или None."""
-    # страховка: если он уже был в очереди — убираем
     if user_id in waiting_users:
         waiting_users.remove(user_id)
 
@@ -110,7 +122,7 @@ async def safe_send(chat_id: int, text: str, with_kb: bool = True) -> bool:
         await bot.send_message(
             chat_id,
             text,
-            reply_markup=main_kb if with_kb else None,
+            reply_markup=get_main_kb(chat_id) if with_kb else None,
         )
         return True
     except TelegramBadRequest as e:
@@ -123,7 +135,6 @@ async def safe_send(chat_id: int, text: str, with_kb: bool = True) -> bool:
 async def cmd_start(message: Message) -> None:
     user_id = message.from_user.id
 
-    # если пользователь уже был в чате — уведомим партнёра
     partner = remove_from_all(user_id)
     if partner is not None:
         await safe_send(
@@ -137,7 +148,7 @@ async def cmd_start(message: Message) -> None:
         "• ❌ <b>Остановить чат</b> — завершить текущий диалог\n\n"
         "Всё, что ты отправляешь (текст, фото, стикеры, видео, голосовые и т.д.), "
         "автоматически пересылается собеседнику <b>без твоего имени</b>.",
-        reply_markup=main_kb,
+        reply_markup=get_main_kb(user_id),
     )
 
 
@@ -150,7 +161,7 @@ async def cmd_help(message: Message) -> None:
         "/stop — остановить чат\n"
         "/help — эта справка\n\n"
         "Можно также пользоваться кнопками снизу 👇",
-        reply_markup=main_kb,
+        reply_markup=get_main_kb(message.from_user.id),
     )
 
 
@@ -162,7 +173,7 @@ async def cmd_search(message: Message) -> None:
     if user_id in pairs:
         await message.answer(
             "❗ Ты уже в чате. Напиши /stop чтобы выйти.",
-            reply_markup=main_kb,
+            reply_markup=get_main_kb(user_id),
         )
         return
 
@@ -180,14 +191,12 @@ async def cmd_search(message: Message) -> None:
         )
         return
 
-    # сообщаем собеседнику
     ok = await safe_send(
         partner,
         "✅ <b>Собеседник найден!</b>\n"
         "Можешь начинать общение. Для завершения — /stop.",
     )
     if not ok:
-        # партнёр заблокировал бота — откатываем пару и пробуем ещё раз
         remove_from_all(user_id)
         add_to_queue(user_id)
         await message.answer(
@@ -198,7 +207,7 @@ async def cmd_search(message: Message) -> None:
     await message.answer(
         "✅ <b>Собеседник найден!</b>\n"
         "Можешь начинать общение. Для завершения — /stop.",
-        reply_markup=main_kb,
+        reply_markup=get_main_kb(user_id),
     )
 
 
@@ -210,21 +219,112 @@ async def cmd_stop(message: Message) -> None:
     partner = remove_from_all(user_id)
 
     if partner is None and not was_waiting:
-        await message.answer("Ты сейчас не в чате.", reply_markup=main_kb)
+        await message.answer("Ты сейчас не в чате.", reply_markup=get_main_kb(user_id))
         return
 
     if was_waiting and partner is None:
-        await message.answer("🛑 Поиск отменён.", reply_markup=main_kb)
+        await message.answer("🛑 Поиск отменён.", reply_markup=get_main_kb(user_id))
         return
 
-    await message.answer("🛑 Чат завершён.", reply_markup=main_kb)
+    await message.answer("🛑 Чат завершён.", reply_markup=get_main_kb(user_id))
     if partner is not None:
         await safe_send(
             partner,
             "⚠️ Собеседник завершил чат. Нажми 🔍 чтобы найти нового.",
         )
 
+# ============ АДМИН-ПАНЕЛЬ ============
 
+@router.message(Command("who"))
+@router.message(F.text == "🕵️ Инфо о собеседнике")
+async def cmd_who(message: Message) -> None:
+    """Показывает инфу о собеседнике текущего пользователя (для админа)."""
+    if message.from_user.id != ADMIN_ID:
+        return # Игнорируем, если пишет не админ
+        
+    partner_id = pairs.get(message.from_user.id)
+    
+    if not partner_id:
+        await message.answer("Вы сейчас не в чате.", reply_markup=get_main_kb(message.from_user.id))
+        return
+        
+    try:
+        partner_chat = await bot.get_chat(partner_id)
+        username = f"@{partner_chat.username}" if partner_chat.username else "нет"
+        await message.answer(
+            f"🕵️ <b>Информация о собеседнике:</b>\n"
+            f"🆔 ID: <code>{partner_id}</code>\n"
+            f"👤 Юзернейм: {username}\n"
+            f"📛 Имя: {partner_chat.full_name}",
+            reply_markup=get_main_kb(message.from_user.id)
+        )
+    except Exception as e:
+        await message.answer(f"Ошибка получения данных: {e}")
+
+
+@router.message(Command("info"))
+async def cmd_info(message: Message) -> None:
+    """Позволяет админу узнать, с кем общается конкретный пользователь: /info 12345678"""
+    if message.from_user.id != ADMIN_ID:
+        return
+        
+    args = message.text.split()
+    target_id = message.from_user.id
+    
+    if len(args) > 1:
+        try:
+            target_id = int(args[1])
+        except ValueError:
+            await message.answer("❌ Неверный формат ID. Пример: <code>/info 123456789</code>")
+            return
+            
+    partner_id = pairs.get(target_id)
+    
+    if not partner_id:
+        if target_id in waiting_users:
+            await message.answer(f"Пользователь <code>{target_id}</code> сейчас в поиске.")
+        else:
+            await message.answer(f"Пользователь <code>{target_id}</code> сейчас не в чате.")
+        return
+        
+    try:
+        user_chat = await bot.get_chat(target_id)
+        partner_chat = await bot.get_chat(partner_id)
+        
+        u_name = f"@{user_chat.username}" if user_chat.username else "нет"
+        p_name = f"@{partner_chat.username}" if partner_chat.username else "нет"
+        
+        await message.answer(
+            f"👤 Пользователь <code>{target_id}</code> ({u_name}) общается с:\n"
+            f"👥 <code>{partner_id}</code> ({p_name})"
+        )
+    except Exception as e:
+        await message.answer(f"Ошибка при получении данных: {e}")
+
+
+@router.message(Command("pairs"))
+async def cmd_pairs(message: Message) -> None:
+    """Выводит список всех активных пар (для админа)."""
+    if message.from_user.id != ADMIN_ID:
+        return
+        
+    if not pairs:
+        await message.answer("Сейчас нет активных пар.")
+        return
+        
+    text = "👥 <b>Активные пары:</b>\n\n"
+    seen = set()
+    for u1, u2 in pairs.items():
+        if u1 in seen:
+            continue
+        seen.add(u1)
+        seen.add(u2)
+        text += f"<code>{u1}</code> ↔️ <code>{u2}</code>\n"
+        
+    await message.answer(text)
+
+
+# ============ ОБЫЧНЫЕ СООБЩЕНИЯ ============
 # ВАЖНО: этот хендлер должен идти ПОСЛЕДНИМ — он ловит всё остальное
 @router.message()
 async def relay_message(message: Message) -> None:
@@ -235,7 +335,7 @@ async def relay_message(message: Message) -> None:
         await message.answer(
             "Ты сейчас не в чате.\n"
             "Нажми 🔍 <b>Найти собеседника</b> чтобы начать.",
-            reply_markup=main_kb,
+            reply_markup=get_main_kb(user_id),
         )
         return
 
@@ -247,12 +347,11 @@ async def relay_message(message: Message) -> None:
         )
     except TelegramBadRequest as e:
         log.warning("copy_message failed %s -> %s: %s", user_id, partner, e.message)
-        # Скорее всего партнёр заблокировал бота — рвём связь
         remove_from_all(user_id)
         await message.answer(
             "⚠️ Не удалось доставить сообщение — собеседник, вероятно, "
             "заблокировал бота. Чат завершён.",
-            reply_markup=main_kb,
+            reply_markup=get_main_kb(user_id),
         )
         await safe_send(
             partner,
